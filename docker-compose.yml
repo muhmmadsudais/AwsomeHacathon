@@ -36,6 +36,26 @@ services:
       timeout: 5s
       retries: 10
 
+  # Separate worker so automatic calls do not depend on Next.js request handlers
+  # or a browser staying open. Shares the app image, env, DB, and uploads volume.
+  scheduler:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://borrower:borrower@db:5432/borrower_calling?schema=public
+      UPLOAD_DIR: uploads
+      SCHEDULER_POLL_INTERVAL_MS: ${SCHEDULER_POLL_INTERVAL_MS:-60000}
+    volumes:
+      - uploads_data:/app/uploads
+    command: ["npx", "tsx", "scripts/call-scheduler.ts"]
+
 volumes:
   postgres_data:
   uploads_data:

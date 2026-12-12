@@ -22,10 +22,12 @@ export type UpliftCallResponse = {
 };
 
 export type UpliftSessionDetail = {
+  sessionId?: string;
   state?: string;
   connected?: boolean;
   endedBy?: string;
   failureReason?: string;
+  outcome?: string;
   answeredAt?: string;
   endedAt?: string;
   durationSec?: number;
@@ -33,10 +35,12 @@ export type UpliftSessionDetail = {
   summary?: {
     headline?: string;
     bullets?: string[];
-    facts?: Record<string, unknown>;
+    facts?:
+      | Record<string, unknown>
+      | Array<{ label?: string; value?: unknown }>;
   };
   audioUrl?: string;
-  conversion?: { payload?: Record<string, unknown> };
+  conversion?: { payload?: Record<string, unknown>; goalKind?: string };
   callback?: {
     reason?: string;
     requestedText?: string;
@@ -183,13 +187,29 @@ export async function dispatchOutboundCall(
   return body as UpliftCallResponse;
 }
 
+/**
+ * Full post-call record (transcript, summary, conversion, optional audioUrl).
+ * Status-only polling uses `/sessions/{id}` — that endpoint does NOT include
+ * transcript/summary/recording. Webhooks must use `/detail`.
+ */
 export async function getSessionDetail(
   sessionId: string,
   includeAudio = true,
 ): Promise<UpliftSessionDetail> {
   const qs = includeAudio ? "?include_audio_url=true" : "";
   const body = await upliftFetch(
-    `/v1/realtime-assistants/sessions/${encodeURIComponent(sessionId)}${qs}`,
+    `/v1/realtime-assistants/sessions/${encodeURIComponent(sessionId)}/detail${qs}`,
+    { method: "GET" },
+  );
+  return body as UpliftSessionDetail;
+}
+
+/** Lean in-flight status — safe to poll while a call is live. */
+export async function getSessionStatus(
+  sessionId: string,
+): Promise<UpliftSessionDetail> {
+  const body = await upliftFetch(
+    `/v1/realtime-assistants/sessions/${encodeURIComponent(sessionId)}`,
     { method: "GET" },
   );
   return body as UpliftSessionDetail;

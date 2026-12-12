@@ -13,6 +13,11 @@
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "create-owner": "tsx scripts/create-owner.ts",
+    "scheduler": "tsx scripts/call-scheduler.ts",
+    "test:scheduling": "tsx scripts/test-scheduling.ts",
+    "test:webhook": "tsx scripts/test-webhook-processing.ts",
+    "test:webhook-http": "tsx scripts/test-webhook-http.ts",
+    "test:register": "tsx scripts/test-register.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {

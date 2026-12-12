@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { BorrowerActions } from "@/components/borrower-actions";
+import { CallRefreshButton } from "@/components/call-refresh-button";
+import { CallSchedulePanel } from "@/components/call-schedule";
 import { Badge, Card } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -133,6 +135,40 @@ export default async function BorrowerProfilePage({
           />
         </Card>
       </div>
+
+      <Card>
+        <CallSchedulePanel
+          borrowerId={borrower.id}
+          enabled={borrower.autoCallEnabled}
+          frequencyDays={borrower.autoCallFrequencyDays}
+          nextScheduledCallAt={
+            borrower.nextScheduledCallAt?.toISOString() || null
+          }
+          nextScheduledLabel={formatDate(
+            borrower.nextScheduledCallAt,
+            locale,
+            true,
+          )}
+          labels={{
+            title: t.profile.scheduleTitle,
+            subtitle: t.profile.scheduleSubtitle,
+            enable: t.profile.scheduleEnable,
+            disable: t.profile.scheduleDisable,
+            frequency: t.profile.scheduleFrequency,
+            customDays: t.profile.scheduleCustomDays,
+            daysUnit: t.profile.scheduleDaysUnit,
+            nextCall: t.profile.scheduleNextCall,
+            notScheduled: t.profile.scheduleNotScheduled,
+            save: t.profile.scheduleSave,
+            saving: t.profile.scheduleSaving,
+            saved: t.profile.scheduleSaved,
+            saveFailed: t.profile.scheduleSaveFailed,
+            paused: t.profile.schedulePaused,
+            everyNDays: t.profile.scheduleEveryNDays,
+            presetsHint: t.profile.schedulePresetsHint,
+          }}
+        />
+      </Card>
 
       <Card className="space-y-3">
         <h2 className="font-display text-xl font-semibold text-ink-950">
@@ -287,6 +323,25 @@ export default async function BorrowerProfilePage({
                   {call.failureReason}
                 </p>
               )}
+
+              {!call.isDemo &&
+                call.providerCallId &&
+                (!call.summary ||
+                  !call.recordingUrl ||
+                  call.status === "DISPATCHED" ||
+                  call.status === "DIALING" ||
+                  call.status === "RINGING" ||
+                  call.status === "ANSWERED") && (
+                  <CallRefreshButton
+                    callId={call.id}
+                    labels={{
+                      refresh: t.profile.refreshCall,
+                      refreshing: t.profile.refreshingCall,
+                      done: t.profile.refreshCallDone,
+                      failed: t.profile.refreshCallFailed,
+                    }}
+                  />
+                )}
             </Card>
           );
         })}

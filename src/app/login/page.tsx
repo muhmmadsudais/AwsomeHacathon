@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PhoneCall } from "lucide-react";
@@ -91,6 +92,15 @@ export default function LoginPage() {
               {loading ? t.login.submitting : t.login.submit}
             </Button>
           </form>
+          <p className="mt-5 text-center text-sm text-ink-600">
+            {t.login.noAccount}{" "}
+            <Link
+              href="/register"
+              className="font-semibold text-brand-700 hover:text-brand-800"
+            >
+              {t.login.signUpLink}
+            </Link>
+          </p>
         </Card>
       </div>
     </div>

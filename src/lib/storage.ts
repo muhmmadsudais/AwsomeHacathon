@@ -72,3 +72,49 @@ export function resolveMediaPath(relativeUrl: string) {
   }
   return abs;
 }
+
+/**
+ * Persist a remote recording (e.g. Uplift presigned URL, ~1h TTL) to local disk
+ * so call history keeps working after the provider link expires.
+ */
+export async function saveRemoteAudio(
+  sourceUrl: string,
+  folder: string,
+  preferredExt = ".mp3",
+): Promise<string | null> {
+  try {
+    const res = await fetch(sourceUrl);
+    if (!res.ok) {
+      console.error("Remote audio download failed", {
+        status: res.status,
+        folder,
+      });
+      return null;
+    }
+
+    const contentType = res.headers.get("content-type") || "audio/mpeg";
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (!buffer.length) return null;
+    if (buffer.length > MAX_BYTES * 4) {
+      console.error("Remote audio too large to store", {
+        folder,
+        bytes: buffer.length,
+      });
+      return null;
+    }
+
+    const ext = extensionFor(contentType, `recording${preferredExt}`);
+    const key = `${folder}/${randomUUID()}${ext}`;
+    const absDir = path.join(process.cwd(), uploadRoot(), folder);
+    await mkdir(absDir, { recursive: true });
+    const filename = path.basename(key);
+    await writeFile(path.join(absDir, filename), buffer);
+    return `/api/media/${folder}/${filename}`;
+  } catch (error) {
+    console.error(
+      "Remote audio persist error",
+      error instanceof Error ? error.message : "unknown",
+    );
+    return null;
+  }
+}

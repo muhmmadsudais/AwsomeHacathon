@@ -73,6 +73,12 @@ export async function PATCH(req: Request, { params }: Params) {
           ? new Date(body.expectedRepaymentDate)
           : null;
 
+    const shouldStopAutoCalls =
+      body.currentStatus === "REPAYMENT_COMPLETED" ||
+      body.currentStatus === "DISPUTED_AMOUNT" ||
+      body.currentStatus === "ESCALATED_FOR_REVIEW" ||
+      (body.outstandingAmount !== undefined && body.outstandingAmount <= 0);
+
     const borrower = await prisma.borrower.update({
       where: { id },
       data: {
@@ -101,6 +107,13 @@ export async function PATCH(req: Request, { params }: Params) {
             }
           : {}),
         ...(body.currentStatus ? { currentStatus: body.currentStatus } : {}),
+        ...(shouldStopAutoCalls
+          ? {
+              autoCallEnabled: false,
+              nextScheduledCallAt: null,
+              autoCallInFlight: false,
+            }
+          : {}),
       },
     });
     return NextResponse.json({ borrower });

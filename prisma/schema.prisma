@@ -44,6 +44,16 @@ model Borrower {
   currentStatus          BorrowerStatus @default(AWAITING_FIRST_CALL)
   lastCalledAt           DateTime?
   nextFollowUpAt         DateTime?
+  /// Owner-controlled automatic recurring outbound calls.
+  autoCallEnabled        Boolean        @default(false)
+  /// Call every N days when autoCallEnabled is true.
+  autoCallFrequencyDays  Int?
+  /// When the next automatic call should be attempted.
+  nextScheduledCallAt    DateTime?
+  /// Prevents concurrent scheduler workers from double-dispatching.
+  autoCallInFlight       Boolean        @default(false)
+  /// When the scheduler last claimed this borrower for an automatic call.
+  lastAutoCallClaimedAt  DateTime?
   deletedAt              DateTime?
   createdAt              DateTime       @default(now())
   updatedAt              DateTime       @updatedAt
@@ -53,6 +63,7 @@ model Borrower {
   @@index([userId, nextFollowUpAt])
   @@index([userId, currentStatus])
   @@index([phoneNumber])
+  @@index([autoCallEnabled, nextScheduledCallAt, autoCallInFlight])
 }
 
 enum CallStatus {

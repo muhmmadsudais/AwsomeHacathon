@@ -2,6 +2,11 @@ import { BorrowerStatus, CallOutcome, CallStatus, Prisma } from "@prisma/client"
 import type { Locale } from "@/i18n/dictionaries";
 import { buildDemoCallCopy } from "@/lib/demo-call-copy";
 import { prisma } from "@/lib/db";
+import {
+  advanceAutoCallSchedule,
+  borrowerEligibleForAutoCall,
+} from "@/lib/scheduling";
+import { saveRemoteAudio } from "@/lib/storage";
 import { inferOutcomeFromText, mapOutcomeToBorrowerStatus } from "@/lib/status";
 import {
   buildBorrowerInstructions,
@@ -38,6 +43,10 @@ export async function initiateBorrowerCall(userId: string, borrowerId: string) {
     throw new Error("Borrower has already completed repayment");
   }
 
+  if (Number(borrower.outstandingAmount) <= 0) {
+    throw new Error("Borrower has no outstanding amount");
+  }
+
   const previousSummaries = borrower.calls
     .map((c) => c.summary)
     .filter((s): s is string => Boolean(s))
@@ -70,12 +79,18 @@ export async function initiateBorrowerCall(userId: string, borrowerId: string) {
     borrower.user.settings?.selectedLanguage === "ur" ? "ur" : "en";
 
   if (mode === "demo") {
-    return createDemoCall({
+    const result = await createDemoCall({
       borrowerId: borrower.id,
       instructions,
       variables,
       locale,
     });
+    await advanceAutoCallSchedule(
+      borrower.id,
+      new Date(),
+      result.call.promisedPaymentDate,
+    );
+    return result;
   }
 
   try {
@@ -86,10 +101,19 @@ export async function initiateBorrowerCall(userId: string, borrowerId: string) {
       idempotencyKey: `borrower-${borrower.id}-${Date.now()}`,
     });
 
+    const callId =
+      response.callId ||
+      (response as { sessionId?: string }).sessionId ||
+      null;
+
+    if (!callId) {
+      throw new Error("Uplift dispatch response missing callId");
+    }
+
     const call = await prisma.call.create({
       data: {
         borrowerId: borrower.id,
-        providerCallId: response.callId,
+        providerCallId: callId,
         externalRef: response.externalRef,
         status: "DISPATCHED",
         isDemo: false,
@@ -101,6 +125,9 @@ export async function initiateBorrowerCall(userId: string, borrowerId: string) {
       where: { id: borrower.id },
       data: { lastCalledAt: new Date() },
     });
+
+    // Advance schedule on dispatch so a failed dial cannot cause rapid re-attempts.
+    await advanceAutoCallSchedule(borrower.id);
 
     return { call, mode: "real" as const };
   } catch (error) {
@@ -116,8 +143,40 @@ export async function initiateBorrowerCall(userId: string, borrowerId: string) {
         contextSnapshot: instructions,
       },
     });
+    await advanceAutoCallSchedule(borrower.id);
     return { call: failed, mode: "real" as const, error: message };
   }
+}
+
+/**
+ * Used by the background scheduler. Reuses the same dispatch path as manual calls.
+ */
+export async function initiateScheduledBorrowerCall(
+  userId: string,
+  borrowerId: string,
+) {
+  const borrower = await prisma.borrower.findFirst({
+    where: { id: borrowerId, userId, deletedAt: null },
+  });
+  if (!borrower) {
+    throw new Error("Borrower not found");
+  }
+  if (!borrowerEligibleForAutoCall(borrower)) {
+    throw new Error("Borrower is not eligible for automatic calling");
+  }
+
+  const active = await prisma.call.findFirst({
+    where: {
+      borrowerId,
+      status: { in: ["QUEUED", "DISPATCHED", "DIALING", "RINGING", "ANSWERED"] },
+      startedAt: { gte: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+    },
+  });
+  if (active) {
+    throw new Error("Borrower already has an in-progress call");
+  }
+
+  return initiateBorrowerCall(userId, borrowerId);
 }
 
 async function createDemoCall(input: {
@@ -175,6 +234,51 @@ export async function syncCallFromProvider(providerCallId: string) {
   return applySessionToCall(providerCallId, detail);
 }
 
+function summarizeSession(detail: UpliftSessionDetail, fallback?: string | null) {
+  const parts = [
+    detail.summary?.headline,
+    ...(detail.summary?.bullets || []),
+  ].filter((p): p is string => Boolean(p && String(p).trim()));
+
+  if (parts.length) return parts.join(" — ");
+  return fallback ?? null;
+}
+
+function extractPromisedDate(detail: UpliftSessionDetail): Date | null {
+  const payload = detail.conversion?.payload;
+  if (payload) {
+    for (const key of [
+      "promisedPaymentDate",
+      "promiseDate",
+      "paymentDate",
+      "dueDate",
+    ]) {
+      const raw = payload[key];
+      if (typeof raw === "string" || typeof raw === "number") {
+        const d = new Date(raw);
+        if (!Number.isNaN(d.getTime())) return d;
+      }
+    }
+  }
+
+  const facts = detail.summary?.facts;
+  if (Array.isArray(facts)) {
+    for (const fact of facts) {
+      const label = (fact.label || "").toLowerCase();
+      if (
+        label.includes("promise") ||
+        label.includes("payment date") ||
+        label.includes("follow")
+      ) {
+        const d = new Date(String(fact.value));
+        if (!Number.isNaN(d.getTime())) return d;
+      }
+    }
+  }
+
+  return null;
+}
+
 export async function applySessionToCall(
   providerCallId: string,
   detail: UpliftSessionDetail,
@@ -182,26 +286,49 @@ export async function applySessionToCall(
   const call = await prisma.call.findUnique({
     where: { providerCallId },
   });
-  if (!call) return null;
+  if (!call) {
+    console.warn("Webhook/session sync: no local call for provider id", {
+      providerCallId,
+    });
+    return null;
+  }
 
   const status = mapProviderState(detail);
-  const transcriptText = detail.transcript
+
+  const hasTranscript = Array.isArray(detail.transcript) && detail.transcript.length > 0;
+  const transcriptText = hasTranscript
     ? JSON.stringify(detail.transcript)
     : call.transcript;
-  const summaryParts = [
-    detail.summary?.headline,
-    ...(detail.summary?.bullets || []),
-  ].filter(Boolean);
-  const summary = summaryParts.length ? summaryParts.join(" — ") : call.summary;
-  const borrowerResponse =
-    detail.transcript
-      ?.filter((t) => t.speaker === "caller" || t.speaker === "borrower")
-      .map((t) => t.text)
-      .join(" ") || call.borrowerResponse;
+
+  const summary = summarizeSession(detail, call.summary);
+  const summaryHeadline =
+    detail.summary?.headline?.trim() || call.summaryHeadline || null;
+
+  const borrowerResponse = hasTranscript
+    ? detail.transcript
+        ?.filter((t) => t.speaker === "caller" || t.speaker === "borrower")
+        .map((t) => t.text)
+        .join(" ") || call.borrowerResponse
+    : call.borrowerResponse;
 
   const outcome =
     call.outcome ||
     inferFromSession(detail, summary || borrowerResponse || "");
+
+  const promisedPaymentDate =
+    call.promisedPaymentDate || extractPromisedDate(detail);
+
+  let recordingUrl = call.recordingUrl;
+  if (detail.audioUrl) {
+    // Prefer a durable local copy — Uplift presigned URLs expire (~1 hour).
+    if (!recordingUrl || recordingUrl.startsWith("http")) {
+      const persisted = await saveRemoteAudio(
+        detail.audioUrl,
+        `recordings/${call.borrowerId}`,
+      );
+      recordingUrl = persisted || detail.audioUrl;
+    }
+  }
 
   const updated = await prisma.call.update({
     where: { id: call.id },
@@ -210,10 +337,11 @@ export async function applySessionToCall(
       endedAt: detail.endedAt ? new Date(detail.endedAt) : call.endedAt,
       duration: detail.durationSec ?? call.duration,
       summary,
-      summaryHeadline: detail.summary?.headline || call.summaryHeadline,
+      summaryHeadline,
       transcript: transcriptText,
-      recordingUrl: detail.audioUrl || call.recordingUrl,
+      recordingUrl,
       borrowerResponse,
+      promisedPaymentDate,
       outcome,
       failureReason: detail.failureReason || call.failureReason,
     },
@@ -225,11 +353,26 @@ export async function applySessionToCall(
       currentStatus: BorrowerStatus;
       nextFollowUpAt?: Date | null;
       outstandingAmount?: Prisma.Decimal;
+      autoCallEnabled?: boolean;
+      nextScheduledCallAt?: Date | null;
+      autoCallInFlight?: boolean;
     } = { currentStatus: borrowerStatus };
 
     if (outcome === "COMPLETED_PAYMENT") {
       data.outstandingAmount = new Prisma.Decimal(0);
       data.nextFollowUpAt = null;
+      data.autoCallEnabled = false;
+      data.nextScheduledCallAt = null;
+      data.autoCallInFlight = false;
+    } else if (promisedPaymentDate) {
+      data.nextFollowUpAt = promisedPaymentDate;
+    } else if (
+      borrowerStatus === "DISPUTED_AMOUNT" ||
+      borrowerStatus === "ESCALATED_FOR_REVIEW"
+    ) {
+      data.autoCallEnabled = false;
+      data.nextScheduledCallAt = null;
+      data.autoCallInFlight = false;
     }
 
     await prisma.borrower.update({
@@ -238,24 +381,37 @@ export async function applySessionToCall(
     });
   }
 
+  // Keep automatic schedule aligned after results land (idempotent with dispatch advance).
+  if (status === "COMPLETED" || status === "NO_ANSWER" || status === "BUSY" || status === "FAILED") {
+    await advanceAutoCallSchedule(
+      call.borrowerId,
+      detail.endedAt ? new Date(detail.endedAt) : new Date(),
+      promisedPaymentDate,
+    );
+  }
+
   return updated;
 }
 
 function mapProviderState(detail: UpliftSessionDetail): CallStatus {
   const state = (detail.state || "").toLowerCase();
   if (state === "completed" && detail.connected) return "COMPLETED";
-  if (state === "answered") return "ANSWERED";
+  if (state === "answered" || state === "active") return "ANSWERED";
   if (state === "ringing") return "RINGING";
   if (state === "dialing" || state === "dispatched") return "DIALING";
   if (state === "failed") {
-    const reason = (detail.failureReason || "").toLowerCase();
+    const reason = (detail.failureReason || detail.outcome || "").toLowerCase();
     if (reason.includes("busy")) return "BUSY";
     if (reason.includes("no_answer") || reason.includes("no-answer")) {
       return "NO_ANSWER";
     }
     return "FAILED";
   }
-  if (state === "completed" && !detail.connected) return "NO_ANSWER";
+  if (state === "completed" && !detail.connected) {
+    const reason = (detail.failureReason || detail.outcome || "").toLowerCase();
+    if (reason.includes("busy")) return "BUSY";
+    return "NO_ANSWER";
+  }
   return "DISPATCHED";
 }
 
@@ -263,13 +419,21 @@ function inferFromSession(
   detail: UpliftSessionDetail,
   text: string,
 ): CallOutcome {
+  if (!detail.connected && (detail.state === "failed" || detail.state === "completed")) {
+    const reason = (detail.failureReason || detail.outcome || "").toLowerCase();
+    if (reason.includes("busy")) return "UNABLE_TO_REACH";
+    if (reason.includes("no_answer") || reason.includes("no-answer")) {
+      return "UNABLE_TO_REACH";
+    }
+    return "FAILED";
+  }
   if (detail.callback) return "CALLBACK_REQUESTED";
   const payload = detail.conversion?.payload;
   if (payload) {
     const raw = JSON.stringify(payload).toLowerCase();
     if (raw.includes("promis")) return "PROMISED_PAYMENT";
     if (raw.includes("dispute")) return "DISPUTED";
-    if (raw.includes("paid")) return "ALREADY_PAID";
+    if (raw.includes("paid") || raw.includes("completed")) return "ALREADY_PAID";
   }
   return inferOutcomeFromText(text);
 }
