@@ -13,19 +13,13 @@ import {
   callOutcomeLabels,
   callStatusLabels,
 } from "@/lib/status";
+import { presentCallForLocale } from "@/lib/translate";
 import { formatDate, formatDuration, formatPkr } from "@/lib/utils";
 
 type Params = {
   params: Promise<{ id: string }>;
   searchParams: Promise<{ updated?: string }>;
 };
-
-function looksMostlyLatin(text: string) {
-  const letters = text.replace(/[^A-Za-z\u0600-\u06FF]/g, "");
-  if (!letters) return false;
-  const latin = (letters.match(/[A-Za-z]/g) || []).length;
-  return latin / letters.length > 0.55;
-}
 
 export default async function BorrowerProfilePage({
   params,
@@ -42,6 +36,56 @@ export default async function BorrowerProfilePage({
     include: { calls: { orderBy: { createdAt: "desc" } } },
   });
   if (!borrower) notFound();
+
+  const callPresentations = await Promise.all(
+    borrower.calls.map(async (call) => {
+      if (call.isDemo) {
+        const demo = presentDemoCall({
+          locale,
+          borrowerName: borrower.name,
+          outstandingAmount: String(borrower.outstandingAmount),
+          promisedPaymentDate: call.promisedPaymentDate,
+          outcome: call.outcome,
+          fallbackSummary: call.summary,
+          fallbackHeadline: call.summaryHeadline,
+          fallbackResponse: call.borrowerResponse,
+        });
+        let transcript: Array<{ speaker: string; text: string }> = [];
+        try {
+          transcript = call.transcript ? JSON.parse(call.transcript) : [];
+        } catch {
+          transcript = [];
+        }
+        return {
+          call,
+          summaryHeadline: demo.summaryHeadline,
+          summary: demo.summary,
+          borrowerResponse: demo.borrowerResponse,
+          transcript,
+          translationNote: null as string | null,
+        };
+      }
+
+      const presented = await presentCallForLocale(call, locale);
+      let translationNote: string | null = null;
+      if (locale === "ur") {
+        if (presented.translationPending) {
+          translationNote = t.profile.translationNotConfigured;
+        } else if (presented.translationFailed) {
+          translationNote = t.profile.translationFailed;
+        }
+      }
+
+      return {
+        call,
+        summaryHeadline: presented.summaryHeadline,
+        summary: presented.summary,
+        borrowerResponse: presented.borrowerResponse,
+        transcript: presented.transcript,
+        translationNote,
+      };
+    }),
+  );
 
   return (
     <div className="space-y-6 animate-fade-up">
@@ -201,39 +245,15 @@ export default async function BorrowerProfilePage({
             <p className="text-sm text-ink-500">{t.profile.noCalls}</p>
           </Card>
         )}
-        {borrower.calls.map((call) => {
-          let transcript: Array<{ speaker: string; text: string }> = [];
-          try {
-            transcript = call.transcript ? JSON.parse(call.transcript) : [];
-          } catch {
-            transcript = [];
-          }
-
-          const demoPresentation = call.isDemo
-            ? presentDemoCall({
-                locale,
-                borrowerName: borrower.name,
-                outstandingAmount: String(borrower.outstandingAmount),
-                promisedPaymentDate: call.promisedPaymentDate,
-                outcome: call.outcome,
-                fallbackSummary: call.summary,
-                fallbackHeadline: call.summaryHeadline,
-                fallbackResponse: call.borrowerResponse,
-              })
-            : null;
-
-          const summaryHeadline =
-            demoPresentation?.summaryHeadline || call.summaryHeadline;
-          const summary = demoPresentation?.summary || call.summary;
-          const borrowerResponse =
-            demoPresentation?.borrowerResponse || call.borrowerResponse;
-
-          const showProviderNote =
-            !call.isDemo &&
-            locale === "ur" &&
-            Boolean(summary && looksMostlyLatin(summary));
-
-          return (
+        {callPresentations.map(
+          ({
+            call,
+            summaryHeadline,
+            summary,
+            borrowerResponse,
+            transcript,
+            translationNote,
+          }) => (
             <Card key={call.id} className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -264,9 +284,9 @@ export default async function BorrowerProfilePage({
                 label={t.profile.summary}
                 value={summary || t.profile.unavailable}
               />
-              {showProviderNote && (
+              {translationNote && (
                 <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                  {t.profile.providerSummaryNote}
+                  {translationNote}
                 </p>
               )}
               <Field
@@ -343,8 +363,8 @@ export default async function BorrowerProfilePage({
                   />
                 )}
             </Card>
-          );
-        })}
+          ),
+        )}
       </section>
     </div>
   );

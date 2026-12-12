@@ -149,6 +149,10 @@ export const dictionaries = {
       summaryHeadline: "Headline",
       providerSummaryNote:
         "Provider summary shown in its original language (Uplift).",
+      translationNotConfigured:
+        "Urdu translation is not configured. Showing the original call text. Set TRANSLATE_PROVIDER and API credentials on the server.",
+      translationFailed:
+        "Urdu translation is temporarily unavailable. Showing the original call text.",
       scheduleTitle: "Automatic calls",
       scheduleSubtitle:
         "Schedule recurring follow-up calls. The server places them even when this page is closed.",
@@ -361,6 +365,10 @@ export const dictionaries = {
       summaryHeadline: "عنوان",
       providerSummaryNote:
         "فراہم کنندہ کا خلاصہ اصل زبان میں دکھایا گیا ہے (اپلِفٹ)۔",
+      translationNotConfigured:
+        "اردو ترجمہ ترتیب نہیں دیا گیا۔ اصل کال کا متن دکھایا جا رہا ہے۔ سرور پر TRANSLATE_PROVIDER اور کلید سیٹ کریں۔",
+      translationFailed:
+        "اردو ترجمہ عارضی طور پر دستیاب نہیں۔ اصل کال کا متن دکھایا جا رہا ہے۔",
       scheduleTitle: "خودکار کالز",
       scheduleSubtitle:
         "بار بار فالو اپ کالز شیڈول کریں۔ صفحہ بند ہونے پر بھی سرور کال کرے گا۔",

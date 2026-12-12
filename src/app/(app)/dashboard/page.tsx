@@ -13,6 +13,7 @@ import { prisma } from "@/lib/db";
 import { presentDemoCall } from "@/lib/demo-call-copy";
 import { getI18n } from "@/lib/locale";
 import { borrowerStatusLabels, callStatusLabels } from "@/lib/status";
+import { presentCallForLocale } from "@/lib/translate";
 import { formatDate, formatPkr } from "@/lib/utils";
 import { redirect } from "next/navigation";
 
@@ -141,22 +142,31 @@ export default async function DashboardPage() {
             {calls.length === 0 && (
               <p className="text-sm text-ink-500">{t.dashboard.noActivity}</p>
             )}
-            {calls.map((call) => {
-              const demo = call.isDemo
-                ? presentDemoCall({
-                    locale,
-                    borrowerName: call.borrower.name,
-                    outstandingAmount: String(call.borrower.outstandingAmount),
-                    promisedPaymentDate: call.promisedPaymentDate,
-                    outcome: call.outcome,
-                    fallbackSummary: call.summary,
-                    fallbackHeadline: call.summaryHeadline,
-                    fallbackResponse: call.borrowerResponse,
-                  })
-                : null;
-              const summaryText =
-                demo?.summary || call.summary || call.failureReason || "—";
-              return (
+            {(
+              await Promise.all(
+                calls.map(async (call) => {
+                  let summaryText = call.summary || call.failureReason || "—";
+                  if (call.isDemo) {
+                    const demo = presentDemoCall({
+                      locale,
+                      borrowerName: call.borrower.name,
+                      outstandingAmount: String(call.borrower.outstandingAmount),
+                      promisedPaymentDate: call.promisedPaymentDate,
+                      outcome: call.outcome,
+                      fallbackSummary: call.summary,
+                      fallbackHeadline: call.summaryHeadline,
+                      fallbackResponse: call.borrowerResponse,
+                    });
+                    summaryText = demo.summary || summaryText;
+                  } else {
+                    const presented = await presentCallForLocale(call, locale);
+                    summaryText =
+                      presented.summary || call.failureReason || "—";
+                  }
+                  return { call, summaryText };
+                }),
+              )
+            ).map(({ call, summaryText }) => (
               <Link
                 key={call.id}
                 href={`/borrowers/${call.borrowerId}`}
@@ -175,8 +185,7 @@ export default async function DashboardPage() {
                   {formatDate(call.createdAt, locale, true)}
                 </p>
               </Link>
-              );
-            })}
+            ))}
           </div>
         </Card>
 
