@@ -2,6 +2,7 @@ import { BorrowerStatus, CallOutcome, CallStatus, Prisma } from "@prisma/client"
 import type { Locale } from "@/i18n/dictionaries";
 import { buildDemoCallCopy } from "@/lib/demo-call-copy";
 import { prisma } from "@/lib/db";
+import { extractPromisedRepaymentDate } from "@/lib/promise-date";
 import {
   advanceAutoCallSchedule,
   borrowerEligibleForAutoCall,
@@ -223,6 +224,7 @@ async function createDemoCall(input: {
       lastCalledAt: startedAt,
       currentStatus: "REQUESTED_MORE_TIME",
       nextFollowUpAt: promiseDate,
+      expectedRepaymentDate: promiseDate,
     },
   });
 
@@ -244,7 +246,7 @@ function summarizeSession(detail: UpliftSessionDetail, fallback?: string | null)
   return fallback ?? null;
 }
 
-function extractPromisedDate(detail: UpliftSessionDetail): Date | null {
+function structuredPromisedDate(detail: UpliftSessionDetail): Date | null {
   const payload = detail.conversion?.payload;
   if (payload) {
     for (const key of [
@@ -268,6 +270,7 @@ function extractPromisedDate(detail: UpliftSessionDetail): Date | null {
       if (
         label.includes("promise") ||
         label.includes("payment date") ||
+        label.includes("repayment") ||
         label.includes("follow")
       ) {
         const d = new Date(String(fact.value));
@@ -277,6 +280,54 @@ function extractPromisedDate(detail: UpliftSessionDetail): Date | null {
   }
 
   return null;
+}
+
+function resolvePromisedRepaymentDate(input: {
+  detail: UpliftSessionDetail;
+  existingPromised: Date | null;
+  summary: string | null;
+  borrowerResponse: string | null;
+  transcriptText: string | null;
+  referenceAt: Date;
+}): Date | null {
+  // Idempotent: once a call has a promised date, keep it across webhook retries.
+  if (input.existingPromised) return input.existingPromised;
+
+  let transcriptUtterances: string[] = [];
+  if (input.transcriptText) {
+    try {
+      const turns = JSON.parse(input.transcriptText) as Array<{
+        speaker?: string;
+        text?: string;
+      }>;
+      if (Array.isArray(turns)) {
+        transcriptUtterances = turns
+          .filter(
+            (t) =>
+              t.speaker === "caller" ||
+              t.speaker === "borrower" ||
+              t.speaker === "user",
+          )
+          .map((t) => t.text || "")
+          .filter(Boolean);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (input.borrowerResponse) {
+    transcriptUtterances.push(input.borrowerResponse);
+  }
+
+  const extracted = extractPromisedRepaymentDate({
+    referenceAt: input.referenceAt,
+    borrowerUtterances: transcriptUtterances,
+    summaryText: input.summary,
+    structuredDate: structuredPromisedDate(input.detail),
+  });
+
+  return extracted?.date ?? null;
 }
 
 export async function applySessionToCall(
@@ -311,12 +362,40 @@ export async function applySessionToCall(
         .join(" ") || call.borrowerResponse
     : call.borrowerResponse;
 
-  const outcome =
+  let outcome =
     call.outcome ||
     inferFromSession(detail, summary || borrowerResponse || "");
 
-  const promisedPaymentDate =
-    call.promisedPaymentDate || extractPromisedDate(detail);
+  const referenceAt = detail.endedAt
+    ? new Date(detail.endedAt)
+    : detail.answeredAt
+      ? new Date(detail.answeredAt)
+      : call.endedAt || call.startedAt;
+
+  const alreadyHadPromise = Boolean(call.promisedPaymentDate);
+  const promisedPaymentDate = resolvePromisedRepaymentDate({
+    detail,
+    existingPromised: call.promisedPaymentDate,
+    summary,
+    borrowerResponse,
+    transcriptText,
+    referenceAt,
+  });
+
+  if (
+    !call.outcome &&
+    promisedPaymentDate &&
+    (outcome === "OTHER" || outcome === "REQUESTED_TIME")
+  ) {
+    outcome = "PROMISED_PAYMENT";
+  }
+
+  // Clear cached translations when source English content changes.
+  const sourceChanged =
+    summary !== call.summary ||
+    summaryHeadline !== call.summaryHeadline ||
+    borrowerResponse !== call.borrowerResponse ||
+    transcriptText !== call.transcript;
 
   let recordingUrl = call.recordingUrl;
   if (detail.audioUrl) {
@@ -344,19 +423,36 @@ export async function applySessionToCall(
       promisedPaymentDate,
       outcome,
       failureReason: detail.failureReason || call.failureReason,
+      ...(sourceChanged
+        ? {
+            summaryUr: null,
+            summaryHeadlineUr: null,
+            borrowerResponseUr: null,
+            transcriptUr: null,
+            translationSourceHash: null,
+          }
+        : {}),
     },
   });
 
   const borrowerStatus = mapOutcomeToBorrowerStatus(outcome);
-  if (borrowerStatus) {
+  const shouldWritePromiseDates =
+    Boolean(promisedPaymentDate) && !alreadyHadPromise;
+
+  if (borrowerStatus || shouldWritePromiseDates) {
     const data: {
-      currentStatus: BorrowerStatus;
+      currentStatus?: BorrowerStatus;
       nextFollowUpAt?: Date | null;
+      expectedRepaymentDate?: Date | null;
       outstandingAmount?: Prisma.Decimal;
       autoCallEnabled?: boolean;
       nextScheduledCallAt?: Date | null;
       autoCallInFlight?: boolean;
-    } = { currentStatus: borrowerStatus };
+    } = {};
+
+    if (borrowerStatus) {
+      data.currentStatus = borrowerStatus;
+    }
 
     if (outcome === "COMPLETED_PAYMENT") {
       data.outstandingAmount = new Prisma.Decimal(0);
@@ -364,7 +460,9 @@ export async function applySessionToCall(
       data.autoCallEnabled = false;
       data.nextScheduledCallAt = null;
       data.autoCallInFlight = false;
-    } else if (promisedPaymentDate) {
+    } else if (shouldWritePromiseDates && promisedPaymentDate) {
+      // Only first successful extraction updates expected repayment (idempotent).
+      data.expectedRepaymentDate = promisedPaymentDate;
       data.nextFollowUpAt = promisedPaymentDate;
     } else if (
       borrowerStatus === "DISPUTED_AMOUNT" ||
@@ -375,10 +473,12 @@ export async function applySessionToCall(
       data.autoCallInFlight = false;
     }
 
-    await prisma.borrower.update({
-      where: { id: call.borrowerId },
-      data,
-    });
+    if (Object.keys(data).length > 0) {
+      await prisma.borrower.update({
+        where: { id: call.borrowerId },
+        data,
+      });
+    }
   }
 
   // Keep automatic schedule aligned after results land (idempotent with dispatch advance).

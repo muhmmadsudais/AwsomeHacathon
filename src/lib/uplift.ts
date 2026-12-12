@@ -320,7 +320,10 @@ export function buildBorrowerInstructions(input: {
     "Confirm you are speaking to the borrower by name before discussing money.",
     "Explain you are following up about the outstanding loan repayment.",
     "Do NOT claim a payment was received unless our system confirms it.",
-    "Ask when they can repay and note any new payment promise clearly.",
+    "Ask when they can repay. You need a specific repayment date or a clear relative date (tomorrow, in 3 days, next week, or a calendar date).",
+    "If their answer is vague (I'll try, maybe, soon, I'll see), politely ask once more for a concrete day. Do not pressure them.",
+    "When they give a relative answer such as 'in three days', convert it to a calendar date in Pakistan (Asia/Karachi) and confirm it aloud before ending, e.g. 'بس تصدیق کر لوں، آپ [تاریخ] کو ادائیگی کریں گے، درست ہے؟'",
+    "Repeat the confirmed date clearly so it is captured in the conversation.",
     "If they dispute the amount or raise a sensitive issue, politely say a human colleague will review and end the call.",
     "Never harass, threaten, or argue. If they refuse, thank them and end the call.",
   ];

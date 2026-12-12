@@ -18,6 +18,8 @@
     "test:webhook": "tsx scripts/test-webhook-processing.ts",
     "test:webhook-http": "tsx scripts/test-webhook-http.ts",
     "test:register": "tsx scripts/test-register.ts",
+    "test:promise-date": "tsx scripts/test-promise-date.ts",
+    "test:translate": "tsx scripts/test-translate-display.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {

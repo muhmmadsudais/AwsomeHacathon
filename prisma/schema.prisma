@@ -107,6 +107,12 @@ model Call {
   transcript             String?
   recordingUrl           String?
   borrowerResponse       String?
+  /// Cached Urdu display copies — originals above are never overwritten.
+  summaryUr              String?
+  summaryHeadlineUr      String?
+  transcriptUr           String?
+  borrowerResponseUr     String?
+  translationSourceHash  String?
   promisedPaymentDate    DateTime?
   promisedPaymentAmount  Decimal?     @db.Decimal(14, 2)
   outcome                CallOutcome?
